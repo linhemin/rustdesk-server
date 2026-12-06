@@ -844,6 +844,25 @@ async fn record_audit_endpoint(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_owned();
+    let uuid = body.get("uuid").and_then(Value::as_str).unwrap_or("");
+    let authorized = if let Some(token) = extract_token(headers, None) {
+        state
+            .accounts
+            .authenticate_token(&token)
+            .await
+            .ok()
+            .flatten()
+            .is_some()
+    } else {
+        state
+            .accounts
+            .verify_device_uuid(&peer_id, uuid)
+            .await
+            .unwrap_or(false)
+    };
+    if !authorized {
+        return json_err(StatusCode::UNAUTHORIZED, "Authentication required");
+    }
     let action = body
         .get("action")
         .and_then(Value::as_str)
@@ -1517,10 +1536,10 @@ async fn get_sync_events(
         .get_user_revision(&sess.user.guid)
         .await
         .unwrap_or(0);
-    let user_guid = sess.user.guid.clone();
-    let is_admin = sess.user.is_admin;
+    let accounts = state.accounts.clone();
+    let token = sess.token.clone();
     let rx = state.sync_hub.subscribe();
-    let stream = async_stream_sse(user_guid, is_admin, initial_rev, rx);
+    let stream = async_stream_sse(accounts, token, initial_rev, rx);
 
     Sse::new(stream)
         .keep_alive(KeepAlive::new().interval(Duration::from_secs(20)).text("ping"))
@@ -1528,8 +1547,8 @@ async fn get_sync_events(
 }
 
 fn async_stream_sse(
-    user_guid: String,
-    is_admin: bool,
+    accounts: AccountDb,
+    token: String,
     initial_rev: i64,
     rx: tokio::sync::broadcast::Receiver<SyncEvent>,
 ) -> impl Stream<Item = Result<SseEvent, Infallible>> + Send + 'static {
@@ -1542,26 +1561,32 @@ fn async_stream_sse(
         Ok::<SseEvent, Infallible>(SseEvent::default().event("connected").data(init_payload))
     });
     let live = hbb_common::futures::stream::unfold(
-        (rx, user_guid, is_admin),
-        |(mut rx, user_guid, is_admin)| async move {
+        (rx, accounts, token),
+        |(mut rx, accounts, token)| async move {
             loop {
                 match rx.recv().await {
                     Ok(ev) => {
+                        let Ok(Some(cur)) = accounts.authenticate_token(&token).await else {
+                            return None;
+                        };
                         let visible = ev.scope == "global"
-                            || is_admin
-                            || ev.user_guid.as_deref() == Some(user_guid.as_str());
+                            || cur.user.is_admin
+                            || ev.user_guid.as_deref() == Some(cur.user.guid.as_str());
                         if !visible {
                             continue;
                         }
                         let data = serde_json::to_string(&ev).unwrap_or_else(|_| "{}".to_owned());
                         let sse_ev = SseEvent::default().event(ev.event_type).data(data);
-                        return Some((Ok(sse_ev), (rx, user_guid, is_admin)));
+                        return Some((Ok(sse_ev), (rx, accounts, token)));
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        let Ok(Some(_)) = accounts.authenticate_token(&token).await else {
+                            return None;
+                        };
                         let resync = SseEvent::default()
                             .event("resync")
                             .data(json!({ "event_type": "resync" }).to_string());
-                        return Some((Ok(resync), (rx, user_guid, is_admin)));
+                        return Some((Ok(resync), (rx, accounts, token)));
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
                 }
