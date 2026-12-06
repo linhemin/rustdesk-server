@@ -799,7 +799,12 @@ async fn post_sysinfo(
         .await
     {
         log::warn!("post_sysinfo failed for {}: {}", id, e);
-        return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string());
+        let code = if e.to_string().contains("UUID mismatch") {
+            StatusCode::FORBIDDEN
+        } else {
+            StatusCode::INTERNAL_SERVER_ERROR
+        };
+        return json_err(code, e.to_string());
     }
     (StatusCode::OK, "SYSINFO_UPDATED").into_response()
 }
