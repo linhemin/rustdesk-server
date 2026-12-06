@@ -223,6 +223,11 @@ fn write_initial_admin_password_file(username: &str, password: &str) -> ResultTy
         opts.mode(0o600);
     }
     let mut file = opts.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
     writeln!(file, "username={}\npassword={}", username, password)?;
     Ok(path.to_owned())
 }
@@ -417,26 +422,18 @@ impl AccountDb {
             Some(p) => (p, false),
             None => (random_token(12), true),
         };
-        self.create_user(&username, "Administrator", "", &password, true, "")
-            .await?;
         if generated {
-            match write_initial_admin_password_file(&username, &password) {
-                Ok(path) => {
-                    log::info!(
-                        "Initialized default admin account '{}' with generated password saved to {} (chmod 0600); remove this file after signing in",
-                        username,
-                        path
-                    );
-                }
-                Err(err) => {
-                    log::warn!(
-                        "Initialized default admin account '{}' but failed to write initial password file: {} (set ADMIN_PASSWORD to customize)",
-                        username,
-                        err
-                    );
-                }
-            }
+            let path = write_initial_admin_password_file(&username, &password)?;
+            self.create_user(&username, "Administrator", "", &password, true, "")
+                .await?;
+            log::info!(
+                "Initialized default admin account '{}' with generated password saved to {} (chmod 0600); remove this file after signing in",
+                username,
+                path
+            );
         } else {
+            self.create_user(&username, "Administrator", "", &password, true, "")
+                .await?;
             log::info!(
                 "Initialized default admin account: username='{}' from ADMIN_PASSWORD",
                 username
@@ -756,8 +753,14 @@ impl AccountDb {
 
     pub async fn delete_user(&self, guid: &str) -> ResultType<()> {
         let mut conn = self.db.get_conn().await?;
-        if let Some(target) = self.get_user_by_guid(guid).await? {
-            if target.is_admin && target.status == 1 {
+        if let Some(row) = sqlx::query("SELECT is_admin, status FROM users WHERE guid = ?")
+            .bind(guid)
+            .fetch_optional(conn.deref_mut())
+            .await?
+        {
+            let is_admin: i64 = row.try_get("is_admin")?;
+            let status: i64 = row.try_get("status")?;
+            if is_admin != 0 && status == 1 {
                 let cnt: i64 = sqlx::query(
                     "SELECT COUNT(*) as cnt FROM users WHERE is_admin = 1 AND status = 1",
                 )
@@ -1002,14 +1005,18 @@ impl AccountDb {
         let now = now_secs();
         let mut conn = self.db.get_conn().await?;
         if let Some(existing) = sqlx::query(
-            "SELECT uuid FROM device_metadata WHERE peer_id = ?",
+            "SELECT user_guid, uuid FROM device_metadata WHERE peer_id = ?",
         )
         .bind(peer_id)
         .fetch_optional(conn.deref_mut())
         .await?
         {
+            let existing_owner: String = existing.try_get("user_guid")?;
             let stored_uuid: String = existing.try_get("uuid")?;
-            if !stored_uuid.is_empty() && (uuid.is_empty() || stored_uuid != uuid) {
+            if !existing_owner.is_empty()
+                && !stored_uuid.is_empty()
+                && (uuid.is_empty() || stored_uuid != uuid)
+            {
                 bail!("Device UUID mismatch");
             }
         }
@@ -1017,7 +1024,11 @@ impl AccountDb {
             "INSERT INTO device_metadata (peer_id, uuid, device_name, username, os, cpu, memory, version, ip, note, status, last_heartbeat_at, updated_at)
              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
              ON CONFLICT(peer_id) DO UPDATE SET
-                uuid = CASE WHEN device_metadata.uuid = '' AND excluded.uuid != '' THEN excluded.uuid ELSE device_metadata.uuid END,
+                uuid = CASE
+                    WHEN device_metadata.user_guid = '' AND excluded.uuid != '' THEN excluded.uuid
+                    WHEN device_metadata.uuid = '' AND excluded.uuid != '' THEN excluded.uuid
+                    ELSE device_metadata.uuid
+                END,
                 device_name = CASE WHEN excluded.device_name != '' THEN excluded.device_name ELSE device_metadata.device_name END,
                 username = CASE WHEN excluded.username != '' THEN excluded.username ELSE device_metadata.username END,
                 os = CASE WHEN excluded.os != '' THEN excluded.os ELSE device_metadata.os END,
@@ -1076,27 +1087,37 @@ impl AccountDb {
         let now = now_secs();
         let mut conn = self.db.get_conn().await?;
         let existing = sqlx::query(
-            "SELECT uuid, device_name, os FROM device_metadata WHERE peer_id = ?",
+            "SELECT user_guid, uuid, device_name, os FROM device_metadata WHERE peer_id = ?",
         )
         .bind(peer_id)
         .fetch_optional(conn.deref_mut())
         .await?;
         let needs_sysinfo = match existing {
             Some(row) => {
+                let existing_owner: String = row.try_get("user_guid")?;
                 let stored_uuid: String = row.try_get("uuid")?;
-                if !stored_uuid.is_empty() && (uuid.is_empty() || stored_uuid != uuid) {
+                if !existing_owner.is_empty()
+                    && !stored_uuid.is_empty()
+                    && (uuid.is_empty() || stored_uuid != uuid)
+                {
                     return Ok(false);
                 }
                 let dname: String = row.try_get("device_name")?;
                 let os: String = row.try_get("os")?;
                 sqlx::query(
                     "UPDATE device_metadata SET
-                        uuid = CASE WHEN uuid = '' AND ? != '' THEN ? ELSE uuid END,
+                        uuid = CASE
+                            WHEN user_guid = '' AND ? != '' THEN ?
+                            WHEN uuid = '' AND ? != '' THEN ?
+                            ELSE uuid
+                        END,
                         ip = CASE WHEN ? != '' THEN ? ELSE ip END,
                         last_heartbeat_at = ?,
                         updated_at = ?
                      WHERE peer_id = ?",
                 )
+                .bind(uuid)
+                .bind(uuid)
                 .bind(uuid)
                 .bind(uuid)
                 .bind(ip.trim())
@@ -1285,7 +1306,41 @@ impl AccountDb {
         let peer_id = peer_id.trim();
         let mut dev = match self.get_device(peer_id).await? {
             Some(d) => d,
-            None => bail!("Device not found"),
+            None => {
+                // Allow managing rendezvous-only peers present in the `peer` table.
+                let mut conn = self.db.get_conn().await?;
+                let peer_row = sqlx::query("SELECT info FROM peer WHERE id = ?")
+                    .bind(peer_id)
+                    .fetch_optional(conn.deref_mut())
+                    .await?;
+                let Some(row) = peer_row else {
+                    bail!("Device not found");
+                };
+                let info_str: String = row.try_get("info").unwrap_or_default();
+                let ip = serde_json::from_str::<serde_json::Value>(&info_str)
+                    .ok()
+                    .and_then(|v| v.get("ip").and_then(|x| x.as_str()).map(|s| s.to_owned()))
+                    .unwrap_or_default();
+                DeviceRecord {
+                    peer_id: peer_id.to_owned(),
+                    uuid: String::new(),
+                    user_guid: String::new(),
+                    user_name: String::new(),
+                    device_name: String::new(),
+                    username: String::new(),
+                    os: String::new(),
+                    cpu: String::new(),
+                    memory: String::new(),
+                    version: String::new(),
+                    ip,
+                    device_group_name: String::new(),
+                    note: String::new(),
+                    alias: String::new(),
+                    status: 1,
+                    last_heartbeat_at: 0,
+                    updated_at: 0,
+                }
+            }
         };
         if let Some(uid) = owner_user_guid {
             if uid.trim().is_empty() {
@@ -1315,18 +1370,26 @@ impl AccountDb {
         dev.updated_at = now;
         let mut conn = self.db.get_conn().await?;
         sqlx::query(
-            "UPDATE device_metadata
-             SET user_guid=?, user_name=?, alias=?, note=?, status=?, device_group_name=?, updated_at=?
-             WHERE peer_id=?",
+            "INSERT INTO device_metadata (peer_id, user_guid, user_name, ip, alias, note, status, device_group_name, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+             ON CONFLICT(peer_id) DO UPDATE SET
+                user_guid = excluded.user_guid,
+                user_name = excluded.user_name,
+                alias = excluded.alias,
+                note = excluded.note,
+                status = excluded.status,
+                device_group_name = excluded.device_group_name,
+                updated_at = excluded.updated_at",
         )
+        .bind(peer_id)
         .bind(&dev.user_guid)
         .bind(&dev.user_name)
+        .bind(&dev.ip)
         .bind(&dev.alias)
         .bind(&dev.note)
         .bind(dev.status)
         .bind(&dev.device_group_name)
         .bind(now)
-        .bind(peer_id)
         .execute(conn.deref_mut())
         .await?;
         drop(conn);
@@ -1340,11 +1403,16 @@ impl AccountDb {
     }
 
     pub async fn delete_device(&self, peer_id: &str) -> ResultType<()> {
+        let peer_id = peer_id.trim();
         let mut conn = self.db.get_conn().await?;
         sqlx::query("DELETE FROM device_metadata WHERE peer_id = ?")
-            .bind(peer_id.trim())
+            .bind(peer_id)
             .execute(conn.deref_mut())
             .await?;
+        let _ = sqlx::query("DELETE FROM peer WHERE id = ?")
+            .bind(peer_id)
+            .execute(conn.deref_mut())
+            .await;
         Ok(())
     }
 
@@ -1822,127 +1890,110 @@ impl AccountDb {
         }
         let now = now_secs();
         let mut conn = self.db.get_conn().await?;
-        sqlx::query("BEGIN IMMEDIATE")
-            .execute(conn.deref_mut())
-            .await?;
-        let result: ResultType<RemarkRecord> = async {
-            sqlx::query(
-                "INSERT INTO user_sync_state (user_guid, revision, updated_at)
-                 VALUES (?, 1, ?)
-                 ON CONFLICT(user_guid) DO UPDATE SET
-                    revision = user_sync_state.revision + 1,
-                    updated_at = excluded.updated_at",
-            )
+        let mut tx = sqlx::Connection::begin(conn.deref_mut()).await?;
+        sqlx::query(
+            "INSERT INTO user_sync_state (user_guid, revision, updated_at)
+             VALUES (?, 1, ?)
+             ON CONFLICT(user_guid) DO UPDATE SET
+                revision = user_sync_state.revision + 1,
+                updated_at = excluded.updated_at",
+        )
+        .bind(user_guid)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+        let rev: i64 = sqlx::query("SELECT revision FROM user_sync_state WHERE user_guid = ?")
             .bind(user_guid)
-            .bind(now)
-            .execute(conn.deref_mut())
-            .await?;
-            let rev: i64 = sqlx::query("SELECT revision FROM user_sync_state WHERE user_guid = ?")
+            .fetch_one(&mut *tx)
+            .await?
+            .try_get("revision")?;
+
+        let existing = sqlx::query(
+            "SELECT alias, note FROM account_peer_remarks WHERE user_guid = ? AND peer_id = ?",
+        )
+        .bind(user_guid)
+        .bind(peer_id)
+        .fetch_optional(&mut *tx)
+        .await?;
+        let (mut cur_alias, mut cur_note) = match existing {
+            Some(r) => (
+                r.try_get::<String, _>("alias")?,
+                r.try_get::<String, _>("note")?,
+            ),
+            None => {
+                let dev_row = sqlx::query(
+                    "SELECT alias, note FROM device_metadata WHERE peer_id = ? AND user_guid = ?",
+                )
+                .bind(peer_id)
                 .bind(user_guid)
-                .fetch_one(conn.deref_mut())
-                .await?
-                .try_get("revision")?;
-
-            let existing = sqlx::query(
-                "SELECT alias, note FROM account_peer_remarks WHERE user_guid = ? AND peer_id = ?",
-            )
-            .bind(user_guid)
-            .bind(peer_id)
-            .fetch_optional(conn.deref_mut())
-            .await?;
-            let (mut cur_alias, mut cur_note) = match existing {
-                Some(r) => (
-                    r.try_get::<String, _>("alias")?,
-                    r.try_get::<String, _>("note")?,
-                ),
-                None => {
-                    // Fall back to existing owned device_metadata so the first partial edit
-                    // (e.g. alias-only) preserves the device's existing note/alias.
-                    let dev_row = sqlx::query(
-                        "SELECT alias, note FROM device_metadata WHERE peer_id = ? AND user_guid = ?",
-                    )
-                    .bind(peer_id)
-                    .bind(user_guid)
-                    .fetch_optional(conn.deref_mut())
-                    .await?;
-                    match dev_row {
-                        Some(d) => (
-                            d.try_get::<String, _>("alias")?,
-                            d.try_get::<String, _>("note")?,
-                        ),
-                        None => (String::new(), String::new()),
-                    }
+                .fetch_optional(&mut *tx)
+                .await?;
+                match dev_row {
+                    Some(d) => (
+                        d.try_get::<String, _>("alias")?,
+                        d.try_get::<String, _>("note")?,
+                    ),
+                    None => (String::new(), String::new()),
                 }
-            };
-            if let Some(a) = alias {
-                cur_alias = a.trim().to_owned();
             }
-            if let Some(n) = note {
-                cur_note = n.trim().to_owned();
-            }
-            sqlx::query(
-                "INSERT INTO account_peer_remarks (user_guid, peer_id, alias, note, revision, updated_at)
-                 VALUES (?, ?, ?, ?, ?, ?)
-                 ON CONFLICT(user_guid, peer_id) DO UPDATE SET
-                    alias = excluded.alias,
-                    note = excluded.note,
-                    revision = excluded.revision,
-                    updated_at = excluded.updated_at",
-            )
-            .bind(user_guid)
-            .bind(peer_id)
-            .bind(&cur_alias)
-            .bind(&cur_note)
-            .bind(rev)
-            .bind(now)
-            .execute(conn.deref_mut())
-            .await?;
-
-            // Propagate into personal AB entry if it exists, and owned device metadata if owned by user.
-            sqlx::query(
-                "UPDATE ab_peers SET alias = ?, note = ?, updated_at = ?
-                 WHERE peer_id = ? AND ab_guid IN (SELECT guid FROM address_books WHERE owner_user_guid = ? AND is_personal = 1)",
-            )
-            .bind(&cur_alias)
-            .bind(&cur_note)
-            .bind(now)
-            .bind(peer_id)
-            .bind(user_guid)
-            .execute(conn.deref_mut())
-            .await?;
-
-            sqlx::query(
-                "UPDATE device_metadata SET alias = ?, note = ?, updated_at = ?
-                 WHERE peer_id = ? AND user_guid = ?",
-            )
-            .bind(&cur_alias)
-            .bind(&cur_note)
-            .bind(now)
-            .bind(peer_id)
-            .bind(user_guid)
-            .execute(conn.deref_mut())
-            .await?;
-
-            Ok(RemarkRecord {
-                peer_id: peer_id.to_owned(),
-                alias: cur_alias,
-                note: cur_note,
-                revision: rev,
-                updated_at: now,
-            })
+        };
+        if let Some(a) = alias {
+            cur_alias = a.trim().to_owned();
         }
-        .await;
-
-        match result {
-            Ok(rec) => {
-                sqlx::query("COMMIT").execute(conn.deref_mut()).await?;
-                Ok(rec)
-            }
-            Err(err) => {
-                let _ = sqlx::query("ROLLBACK").execute(conn.deref_mut()).await;
-                Err(err)
-            }
+        if let Some(n) = note {
+            cur_note = n.trim().to_owned();
         }
+        sqlx::query(
+            "INSERT INTO account_peer_remarks (user_guid, peer_id, alias, note, revision, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?)
+             ON CONFLICT(user_guid, peer_id) DO UPDATE SET
+                alias = excluded.alias,
+                note = excluded.note,
+                revision = excluded.revision,
+                updated_at = excluded.updated_at",
+        )
+        .bind(user_guid)
+        .bind(peer_id)
+        .bind(&cur_alias)
+        .bind(&cur_note)
+        .bind(rev)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "UPDATE ab_peers SET alias = ?, note = ?, updated_at = ?
+             WHERE peer_id = ? AND ab_guid IN (SELECT guid FROM address_books WHERE owner_user_guid = ? AND is_personal = 1)",
+        )
+        .bind(&cur_alias)
+        .bind(&cur_note)
+        .bind(now)
+        .bind(peer_id)
+        .bind(user_guid)
+        .execute(&mut *tx)
+        .await?;
+
+        sqlx::query(
+            "UPDATE device_metadata SET alias = ?, note = ?, updated_at = ?
+             WHERE peer_id = ? AND user_guid = ?",
+        )
+        .bind(&cur_alias)
+        .bind(&cur_note)
+        .bind(now)
+        .bind(peer_id)
+        .bind(user_guid)
+        .execute(&mut *tx)
+        .await?;
+
+        tx.commit().await?;
+
+        Ok(RemarkRecord {
+            peer_id: peer_id.to_owned(),
+            alias: cur_alias,
+            note: cur_note,
+            revision: rev,
+            updated_at: now,
+        })
     }
 
     pub async fn list_remarks(
