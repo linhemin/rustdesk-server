@@ -723,8 +723,12 @@ let theme = localStorage.getItem('hbbs_theme') || 'dark';
 let token = localStorage.getItem('hbbs_admin_token') || '';
 let currentTab = 'overview';
 let currentSettings = { require_login: false, allow_registration: false, same_account_passwordless: true, site_title: 'RustDesk ID Server' };
-let cachedUsers = [];
-let eventSource = null;
+let allUsers = [];
+let renderedUsers = [];
+let renderedDevices = [];
+let renderedRemarks = [];
+let syncController = null;
+let syncReconnectTimer = null;
 
 function t(k) { return (I18N[lang] && I18N[lang][k]) || k; }
 function applyTheme() {
@@ -768,37 +772,80 @@ async function api(path, opts = {}) {
   return data;
 }
 
+function stopSync() {
+  if (syncReconnectTimer) { clearTimeout(syncReconnectTimer); syncReconnectTimer = null; }
+  if (syncController) { syncController.abort(); syncController = null; }
+}
+
 function signOutLocal() {
   token = '';
   localStorage.removeItem('hbbs_admin_token');
-  if (eventSource) { eventSource.close(); eventSource = null; }
+  stopSync();
   document.getElementById('appView').classList.add('hidden');
   document.getElementById('loginView').classList.remove('hidden');
 }
 
-function connectSync() {
-  if (eventSource) eventSource.close();
+function handleSyncEvent(eventName) {
   const dot = document.getElementById('syncDot');
   const txt = document.getElementById('syncText');
-  eventSource = new EventSource('/api/sync/events?token=' + encodeURIComponent(token));
-  eventSource.addEventListener('connected', () => {
+  if (eventName === 'connected') {
     dot.classList.add('online');
     txt.textContent = t('sync_live');
-  });
-  const onUpdate = () => {
+    return;
+  }
+  if (['remark_updated', 'devices_updated', 'ab_updated', 'policy_updated', 'resync'].includes(eventName)) {
     showToast(t('sync_pushed'));
     if (currentTab === 'overview') loadOverview();
     if (currentTab === 'devices') loadDevices();
     if (currentTab === 'remarks') loadRemarks();
     if (currentTab === 'settings') loadSettings();
-  };
-  ['remark_updated', 'devices_updated', 'ab_updated', 'policy_updated'].forEach(ev => {
-    eventSource.addEventListener(ev, onUpdate);
-  });
-  eventSource.onerror = () => {
+  }
+}
+
+async function connectSync() {
+  stopSync();
+  if (!token) return;
+  const dot = document.getElementById('syncDot');
+  const txt = document.getElementById('syncText');
+  const ctrl = new AbortController();
+  syncController = ctrl;
+  try {
+    const res = await fetch('/api/sync/events', {
+      headers: { 'Authorization': 'Bearer ' + token, 'Accept': 'text/event-stream' },
+      signal: ctrl.signal,
+    });
+    if (res.status === 401) {
+      signOutLocal();
+      return;
+    }
+    if (!res.ok || !res.body) throw new Error('SSE HTTP ' + res.status);
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let sep;
+      while ((sep = buf.indexOf('\n\n')) !== -1) {
+        const block = buf.slice(0, sep);
+        buf = buf.slice(sep + 2);
+        let evName = 'message';
+        for (const rawLine of block.split('\n')) {
+          const line = rawLine.replace(/\r$/, '');
+          if (line.startsWith('event:')) evName = line.slice(6).trim();
+        }
+        if (evName) handleSyncEvent(evName);
+      }
+    }
+  } catch (err) {
+    if (ctrl.signal.aborted) return;
+  }
+  if (!ctrl.signal.aborted && token) {
     dot.classList.remove('online');
     txt.textContent = t('sync_offline');
-  };
+    syncReconnectTimer = setTimeout(() => { if (token) connectSync(); }, 3000);
+  }
 }
 
 function switchTab(tab) {
@@ -869,17 +916,44 @@ function copyKey() {
   }
 }
 
+async function loadAllUsers() {
+  const res = await api('/api/admin/users');
+  allUsers = res.data || [];
+}
+
+function openUserModalByIdx(idx) {
+  const u = renderedUsers[idx];
+  if (u) openUserModal(u);
+}
+function deleteUserByIdx(idx) {
+  const u = renderedUsers[idx];
+  if (u) deleteUser(u.guid);
+}
+function openDeviceModalByIdx(idx) {
+  const d = renderedDevices[idx];
+  if (d) openDeviceModal(d);
+}
+function deleteDeviceByIdx(idx) {
+  const d = renderedDevices[idx];
+  if (d) deleteDevice(d.peer_id);
+}
+function openRemarkModalByIdx(idx) {
+  const r = renderedRemarks[idx];
+  if (r) openRemarkModal(r);
+}
+
 async function loadUsers() {
   try {
     const q = document.getElementById('userSearch').value.trim();
     const res = await api('/api/admin/users' + (q ? '?q=' + encodeURIComponent(q) : ''));
-    cachedUsers = res.data;
+    renderedUsers = res.data || [];
+    if (!q) allUsers = renderedUsers;
     const tbody = document.getElementById('usersTableBody');
-    if (!res.data.length) {
+    if (!renderedUsers.length) {
       tbody.innerHTML = `<tr><td colspan="6" class="empty">-</td></tr>`;
       return;
     }
-    tbody.innerHTML = res.data.map(u => `
+    tbody.innerHTML = renderedUsers.map((u, idx) => `
       <tr>
         <td>
           <div style="font-weight:500">${esc(u.display_name || u.name)}</div>
@@ -891,8 +965,8 @@ async function loadUsers() {
         <td style="color:var(--text-muted)">${esc(u.note || '-')}</td>
         <td>
           <div class="row-actions">
-            <button class="btn btn-ghost btn-sm" onclick='openUserModal(${JSON.stringify(u).replace(/'/g, "&#39;")})'>${t('edit')}</button>
-            <button class="btn btn-danger btn-sm" onclick="deleteUser('${esc(u.guid)}')">${t('del')}</button>
+            <button class="btn btn-ghost btn-sm" onclick="openUserModalByIdx(${idx})">${t('edit')}</button>
+            <button class="btn btn-danger btn-sm" onclick="deleteUserByIdx(${idx})">${t('del')}</button>
           </div>
         </td>
       </tr>`).join('');
@@ -901,18 +975,16 @@ async function loadUsers() {
 
 async function loadDevices() {
   try {
-    if (!cachedUsers.length) {
-      const ur = await api('/api/admin/users');
-      cachedUsers = ur.data;
-    }
+    await loadAllUsers();
     const q = document.getElementById('deviceSearch').value.trim();
     const res = await api('/api/admin/devices' + (q ? '?q=' + encodeURIComponent(q) : ''));
+    renderedDevices = res.data || [];
     const tbody = document.getElementById('devicesTableBody');
-    if (!res.data.length) {
+    if (!renderedDevices.length) {
       tbody.innerHTML = `<tr><td colspan="6" class="empty">-</td></tr>`;
       return;
     }
-    tbody.innerHTML = res.data.map(d => `
+    tbody.innerHTML = renderedDevices.map((d, idx) => `
       <tr>
         <td>
           <div style="display:flex;align-items:center;gap:8px">
@@ -932,8 +1004,8 @@ async function loadDevices() {
         <td><span class="pill ${d.status === 1 ? 'green' : 'red'}">${d.status === 1 ? t('enabled') : t('disabled')}</span></td>
         <td>
           <div class="row-actions">
-            <button class="btn btn-ghost btn-sm" onclick='openDeviceModal(${JSON.stringify(d).replace(/'/g, "&#39;")})'>${t('edit')}</button>
-            <button class="btn btn-danger btn-sm" onclick="deleteDevice('${esc(d.peer_id)}')">${t('del')}</button>
+            <button class="btn btn-ghost btn-sm" onclick="openDeviceModalByIdx(${idx})">${t('edit')}</button>
+            <button class="btn btn-danger btn-sm" onclick="deleteDeviceByIdx(${idx})">${t('del')}</button>
           </div>
         </td>
       </tr>`).join('');
@@ -942,17 +1014,15 @@ async function loadDevices() {
 
 async function loadRemarks() {
   try {
-    if (!cachedUsers.length) {
-      const ur = await api('/api/admin/users');
-      cachedUsers = ur.data;
-    }
+    await loadAllUsers();
     const res = await api('/api/admin/remarks');
+    renderedRemarks = res.data || [];
     const tbody = document.getElementById('remarksTableBody');
-    if (!res.data.length) {
+    if (!renderedRemarks.length) {
       tbody.innerHTML = `<tr><td colspan="7" class="empty">-</td></tr>`;
       return;
     }
-    tbody.innerHTML = res.data.map(r => `
+    tbody.innerHTML = renderedRemarks.map((r, idx) => `
       <tr>
         <td><span class="pill blue">@${esc(r.user_name || r.user_guid)}</span></td>
         <td class="mono">${esc(r.peer_id)}</td>
@@ -962,7 +1032,7 @@ async function loadRemarks() {
         <td class="mono" style="font-size:12px;color:var(--text-muted)">${esc(fmtTime(r.updated_at))}</td>
         <td>
           <div class="row-actions">
-            <button class="btn btn-ghost btn-sm" onclick='openRemarkModal(${JSON.stringify(r).replace(/'/g, "&#39;")})'>${t('edit')}</button>
+            <button class="btn btn-ghost btn-sm" onclick="openRemarkModalByIdx(${idx})">${t('edit')}</button>
           </div>
         </td>
       </tr>`).join('');
@@ -1069,7 +1139,7 @@ async function deleteUser(guid) {
 
 function openDeviceModal(d) {
   const options = [`<option value="">${t('unassigned')}</option>`].concat(
-    cachedUsers.map(u => `<option value="${esc(u.guid)}" ${d.user_guid === u.guid ? 'selected' : ''}>@${esc(u.name)} ${u.display_name ? '(' + esc(u.display_name) + ')' : ''}</option>`)
+    allUsers.map(u => `<option value="${esc(u.guid)}" ${d.user_guid === u.guid ? 'selected' : ''}>@${esc(u.name)} ${u.display_name ? '(' + esc(u.display_name) + ')' : ''}</option>`)
   ).join('');
   const root = document.getElementById('modalRoot');
   root.innerHTML = `
@@ -1116,7 +1186,7 @@ async function deleteDevice(peerId) {
 }
 
 function openRemarkModal(r = null) {
-  const options = cachedUsers.map(u => `<option value="${esc(u.guid)}" ${r && r.user_guid === u.guid ? 'selected' : ''}>@${esc(u.name)}</option>`).join('');
+  const options = allUsers.map(u => `<option value="${esc(u.guid)}" ${r && r.user_guid === u.guid ? 'selected' : ''}>@${esc(u.name)}</option>`).join('');
   const root = document.getElementById('modalRoot');
   root.innerHTML = `
     <div class="modal">
