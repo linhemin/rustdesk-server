@@ -432,4 +432,73 @@ async fn test_account_admin_devices_ab_passwordless_and_live_sync() {
         .await
         .unwrap();
     assert_eq!(grant_after_logout.status(), 403);
+
+    // 9. Security & bug regression checks:
+    // 9a. Cross-account bind hijack refused (Bob cannot claim Alice's Device A without matching UUID)
+    let hijack_login = client
+        .post(format!("{}/api/login", base))
+        .json(&json!({
+            "username": "bob",
+            "password": "bob-password",
+            "id": "100000001",
+            "uuid": "forged-uuid"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(hijack_login.status(), 200);
+    let dev_a = accounts.get_device("100000001").await.unwrap().unwrap();
+    assert_eq!(dev_a.user_name, "alice");
+    assert_eq!(dev_a.uuid, "uuid-a");
+
+    // 9b. Unauthenticated sysinfo with wrong UUID refused (403)
+    let bad_sysinfo = client
+        .post(format!("{}/api/sysinfo", base))
+        .json(&json!({
+            "id": "100000001",
+            "uuid": "attacker-uuid",
+            "hostname": "Spoofed"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_sysinfo.status(), 403);
+
+    // 9c. Unauthenticated audit forgery refused (401)
+    let bad_audit = client
+        .post(format!("{}/api/audit/conn", base))
+        .json(&json!({ "id": "100000001", "action": "forged" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_audit.status(), 401);
+
+    // 9d. Last active admin cannot be demoted
+    let admin_user = accounts.get_user_by_name("admin").await.unwrap().unwrap();
+    let demote_last_admin = client
+        .put(format!("{}/api/admin/users/{}", base, admin_user.guid))
+        .bearer_auth(&admin_token)
+        .json(&json!({ "is_admin": false }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(demote_last_admin.status(), 400);
+
+    // 9e. Password reset revokes existing sessions
+    let alice_user = accounts.get_user_by_name("alice").await.unwrap().unwrap();
+    let reset_pw = client
+        .put(format!("{}/api/admin/users/{}", base, alice_user.guid))
+        .bearer_auth(&admin_token)
+        .json(&json!({ "password": "new-alice-password" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reset_pw.status(), 200);
+    let stale_check = client
+        .get(format!("{}/api/currentUser", base))
+        .bearer_auth(&token_a)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stale_check.status(), 401);
 }

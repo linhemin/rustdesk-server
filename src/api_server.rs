@@ -845,7 +845,7 @@ async fn record_audit_endpoint(
         .unwrap_or("")
         .to_owned();
     let uuid = body.get("uuid").and_then(Value::as_str).unwrap_or("");
-    let authorized = if let Some(token) = extract_token(headers, None) {
+    let authorized = if let Some(token) = extract_bearer(headers, None) {
         state
             .accounts
             .authenticate_token(&token)
