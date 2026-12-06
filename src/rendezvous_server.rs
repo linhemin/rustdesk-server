@@ -764,15 +764,28 @@ impl RendezvousServer {
                         }
                         return false;
                     }
-                    if let Ok(Some(reason)) = self.accounts.check_rendezvous_access(&rf.token, &rf.id).await {
-                        log::warn!("Relay access denied from {} for peer {}: {}", addr, rf.id, reason);
-                        if sink.is_some() {
-                            Self::send_to_sink(sink, relay_refusal(reason)).await;
-                        } else {
-                            allow_err!(self.send_to_tcp_sync(relay_refusal(reason), addr).await);
+                    match self.accounts.check_rendezvous_access(&rf.token, &rf.id).await {
+                        Ok(None) => {}
+                        Ok(Some(reason)) => {
+                            log::warn!("Relay access denied from {} for peer {}: {}", addr, rf.id, reason);
+                            if sink.is_some() {
+                                Self::send_to_sink(sink, relay_refusal(reason)).await;
+                            } else {
+                                allow_err!(self.send_to_tcp_sync(relay_refusal(reason), addr).await);
+                            }
+                            return false;
                         }
-                        return false;
+                        Err(err) => {
+                            log::error!("Relay access check failed from {} for peer {}: {}", addr, rf.id, err);
+                            if sink.is_some() {
+                                Self::send_to_sink(sink, relay_refusal("Server access check failed")).await;
+                            } else {
+                                allow_err!(self.send_to_tcp_sync(relay_refusal("Server access check failed"), addr).await);
+                            }
+                            return false;
+                        }
                     }
+                    rf.token.clear();
                     if let Err(err) = validate_relay_uuid(&rf.uuid) {
                         log::warn!(
                             "Drop RequestRelay from {addr}: {err} (length {})",
@@ -1016,9 +1029,16 @@ impl RendezvousServer {
             });
             return Ok((msg_out, None));
         }
-        if let Ok(Some(reason)) = self.accounts.check_rendezvous_access(&ph.token, &ph.id).await {
-            log::warn!("PunchHole access denied from {} for peer {}: {}", addr, ph.id, reason);
-            return Ok((punch_failure(reason), None));
+        match self.accounts.check_rendezvous_access(&ph.token, &ph.id).await {
+            Ok(None) => {}
+            Ok(Some(reason)) => {
+                log::warn!("PunchHole access denied from {} for peer {}: {}", addr, ph.id, reason);
+                return Ok((punch_failure(reason), None));
+            }
+            Err(err) => {
+                log::error!("PunchHole access check failed from {} for peer {}: {}", addr, ph.id, err);
+                return Ok((punch_failure("Server access check failed"), None));
+            }
         }
         let id = ph.id;
         // punch hole request from A, relay to B,
