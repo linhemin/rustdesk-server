@@ -188,4 +188,27 @@ impl PeerMap {
     pub(crate) async fn is_in_memory(&self, id: &str) -> bool {
         self.map.read().await.contains_key(id)
     }
+
+    pub(crate) async fn is_online(&self, id: &str, reg_timeout_ms: i64) -> bool {
+        let Some(peer) = self.map.read().await.get(id).cloned() else {
+            return false;
+        };
+        let elapsed = peer.read().await.last_reg_time.elapsed().as_millis() as i64;
+        elapsed < reg_timeout_ms
+    }
+
+    pub(crate) async fn online_peer_ids(&self, reg_timeout_ms: i64) -> HashSet<String> {
+        let entries: Vec<(String, LockPeer)> = {
+            let guard = self.map.read().await;
+            guard.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+        };
+        let mut out = HashSet::new();
+        for (id, peer) in entries {
+            let elapsed = peer.read().await.last_reg_time.elapsed().as_millis() as i64;
+            if elapsed < reg_timeout_ms {
+                out.insert(id);
+            }
+        }
+        out
+    }
 }

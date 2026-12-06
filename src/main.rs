@@ -17,6 +17,7 @@ fn main() -> ResultType<()> {
         "-c --config=[FILE] +takes_value 'Sets a custom config file'
         -b, --bind=[IP] 'Sets the IP address to bind to (default: all interfaces)'
         -p, --port=[NUMBER(default={RENDEZVOUS_PORT})] 'Sets the listening port'
+        -a, --api-port=[NUMBER] 'Sets the HTTP API & admin panel port (default: port - 2, 0 to disable)'
         -s, --serial=[NUMBER(default=0)] '[DEPRECATED] Sets configure update serial number'
         -R, --rendezvous-servers=[HOSTS] '[DEPRECATED] Sets rendezvous servers, separated by comma'
         -u, --software-url=[URL] '[DEPRECATED] Sets download url of RustDesk software of newest version'

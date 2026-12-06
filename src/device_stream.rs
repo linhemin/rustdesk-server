@@ -53,6 +53,15 @@ impl Registry {
             entries.remove(id);
         }
     }
+
+    pub fn online_ids(&self) -> std::collections::HashSet<String> {
+        let entries = self.0.lock().unwrap();
+        entries
+            .iter()
+            .filter(|(_, (_, link, _))| link.tx.as_ref().is_some_and(|tx| !tx.is_closed()))
+            .map(|(id, _)| id.clone())
+            .collect()
+    }
 }
 
 struct Lease<'a> {
