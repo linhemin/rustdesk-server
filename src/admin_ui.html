@@ -729,8 +729,16 @@ let renderedDevices = [];
 let renderedRemarks = [];
 let syncController = null;
 let syncReconnectTimer = null;
+let syncState = 'connecting';
 
 function t(k) { return (I18N[lang] && I18N[lang][k]) || k; }
+function updateSyncLabel() {
+  const dot = document.getElementById('syncDot');
+  const txt = document.getElementById('syncText');
+  if (!dot || !txt) return;
+  dot.classList.toggle('online', syncState === 'live');
+  txt.textContent = t(syncState === 'live' ? 'sync_live' : syncState === 'offline' ? 'sync_offline' : 'sync_connecting');
+}
 function applyTheme() {
   document.documentElement.setAttribute('data-theme', theme);
   document.getElementById('themeToggle').textContent = theme === 'dark' ? '☀' : '☾';
@@ -740,6 +748,7 @@ function applyLang() {
     const key = el.getAttribute('data-i18n');
     if (I18N[lang][key]) el.textContent = I18N[lang][key];
   });
+  updateSyncLabel();
   document.getElementById('langToggle').textContent = lang === 'zh' ? 'EN' : '中文';
 }
 function showToast(msg) {
@@ -786,11 +795,9 @@ function signOutLocal() {
 }
 
 function handleSyncEvent(eventName) {
-  const dot = document.getElementById('syncDot');
-  const txt = document.getElementById('syncText');
   if (eventName === 'connected') {
-    dot.classList.add('online');
-    txt.textContent = t('sync_live');
+    syncState = 'live';
+    updateSyncLabel();
     return;
   }
   if (['remark_updated', 'devices_updated', 'ab_updated', 'policy_updated', 'resync'].includes(eventName)) {
@@ -805,8 +812,8 @@ function handleSyncEvent(eventName) {
 async function connectSync() {
   stopSync();
   if (!token) return;
-  const dot = document.getElementById('syncDot');
-  const txt = document.getElementById('syncText');
+  syncState = 'connecting';
+  updateSyncLabel();
   const ctrl = new AbortController();
   syncController = ctrl;
   try {
@@ -842,8 +849,8 @@ async function connectSync() {
     if (ctrl.signal.aborted) return;
   }
   if (!ctrl.signal.aborted && token) {
-    dot.classList.remove('online');
-    txt.textContent = t('sync_offline');
+    syncState = 'offline';
+    updateSyncLabel();
     syncReconnectTimer = setTimeout(() => { if (token) connectSync(); }, 3000);
   }
 }
