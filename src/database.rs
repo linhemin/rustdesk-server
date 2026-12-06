@@ -18,7 +18,9 @@ impl deadpool::managed::Manager for DbPool {
     type Type = SqliteConnection;
     type Error = SqlxError;
     async fn create(&self) -> Result<SqliteConnection, SqlxError> {
-        let mut opt = SqliteConnectOptions::from_str(&self.url).unwrap();
+        let mut opt = SqliteConnectOptions::from_str(&self.url)
+            .map_err(|e| SqlxError::Configuration(Box::new(e)))?
+            .busy_timeout(std::time::Duration::from_secs(5));
         opt.log_statements(log::LevelFilter::Debug);
         SqliteConnection::connect_with(&opt).await
     }
@@ -90,6 +92,10 @@ impl Database {
         .execute(self.pool.get().await?.deref_mut())
         .await?;
         Ok(())
+    }
+
+    pub(crate) async fn get_conn(&self) -> ResultType<deadpool::managed::Object<DbPool>> {
+        Ok(self.pool.get().await?)
     }
 
     pub async fn get_peer(&self, id: &str) -> ResultType<Option<Peer>> {

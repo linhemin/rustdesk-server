@@ -197,11 +197,34 @@ struct Inner {
 }
 
 #[derive(Clone)]
+struct RendezvousOnlineChecker {
+    pm: PeerMap,
+    device_streams: crate::device_stream::Registry,
+}
+
+#[async_trait::async_trait]
+impl crate::api_server::OnlineChecker for RendezvousOnlineChecker {
+    async fn is_online(&self, peer_id: &str) -> bool {
+        if self.device_streams.online_ids().contains(peer_id) {
+            return true;
+        }
+        self.pm.is_online(peer_id, REG_TIMEOUT).await
+    }
+
+    async fn online_peer_ids(&self) -> std::collections::HashSet<String> {
+        let mut ids = self.pm.online_peer_ids(REG_TIMEOUT).await;
+        ids.extend(self.device_streams.online_ids());
+        ids
+    }
+}
+
+#[derive(Clone)]
 pub struct RendezvousServer {
     device_streams: crate::device_stream::Registry,
     tcp_punch: Arc<Mutex<HashMap<SocketAddr, (Sink, bool, session_relays::Offer)>>>,
     webrtc_routes: Arc<Mutex<Routes>>,
     pm: PeerMap,
+    accounts: crate::account_db::AccountDb,
     tx: Sender,
     relay_servers: Arc<RelayServers>,
     relay_servers0: Arc<RelayServers>,
@@ -234,6 +257,35 @@ impl RendezvousServer {
         let nat_port = port - 1;
         let ws_port = port + 2;
         let pm = PeerMap::new().await?;
+        let accounts = crate::account_db::AccountDb::new(pm.db.clone()).await?;
+        let sync_hub = crate::sync_hub::SyncHub::new();
+        let device_streams = crate::device_stream::Registry::default();
+        let api_port_arg = get_arg("api-port");
+        let api_port: u16 = if !api_port_arg.trim().is_empty() {
+            api_port_arg.trim().parse().unwrap_or(crate::api_server::DEFAULT_API_PORT)
+        } else {
+            u16::try_from(port - 2).unwrap_or(crate::api_server::DEFAULT_API_PORT)
+        };
+        if api_port > 0 {
+            let api_state = Arc::new(crate::api_server::ApiState {
+                accounts: accounts.clone(),
+                sync_hub,
+                online_checker: Arc::new(RendezvousOnlineChecker {
+                    pm: pm.clone(),
+                    device_streams: device_streams.clone(),
+                }),
+                server_key: key.clone(),
+                rendezvous_port: port,
+                api_port,
+            });
+            tokio::spawn(async move {
+                if let Err(err) =
+                    crate::api_server::start_api_server(bind_addr, api_port, api_state).await
+                {
+                    log::error!("HTTP API server error on port {}: {}", api_port, err);
+                }
+            });
+        }
         log::info!("serial={}", serial);
         let rendezvous_servers = get_servers(&get_arg("rendezvous-servers"), "rendezvous-servers");
         let mut socket = create_udp_listener(bind_addr, port, rmem).await?;
@@ -258,7 +310,8 @@ impl RendezvousServer {
             tcp_punch: Arc::new(Mutex::new(HashMap::new())),
             webrtc_routes: Arc::new(Mutex::new(Routes::default())),
             pm,
-            device_streams: Default::default(),
+            accounts,
+            device_streams,
             tx: tx.clone(),
             relay_servers: Default::default(),
             relay_servers0: Default::default(),
@@ -711,6 +764,15 @@ impl RendezvousServer {
                         }
                         return false;
                     }
+                    if let Ok(Some(reason)) = self.accounts.check_rendezvous_access(&rf.token, &rf.id).await {
+                        log::warn!("Relay access denied from {} for peer {}: {}", addr, rf.id, reason);
+                        if sink.is_some() {
+                            Self::send_to_sink(sink, relay_refusal(reason)).await;
+                        } else {
+                            allow_err!(self.send_to_tcp_sync(relay_refusal(reason), addr).await);
+                        }
+                        return false;
+                    }
                     if let Err(err) = validate_relay_uuid(&rf.uuid) {
                         log::warn!(
                             "Drop RequestRelay from {addr}: {err} (length {})",
@@ -953,6 +1015,10 @@ impl RendezvousServer {
                 ..Default::default()
             });
             return Ok((msg_out, None));
+        }
+        if let Ok(Some(reason)) = self.accounts.check_rendezvous_access(&ph.token, &ph.id).await {
+            log::warn!("PunchHole access denied from {} for peer {}: {}", addr, ph.id, reason);
+            return Ok((punch_failure(reason), None));
         }
         let id = ph.id;
         // punch hole request from A, relay to B,
