@@ -63,7 +63,7 @@ export function Users({ api, revision }: { api: Api; revision: number }) {
       <Form form={form} layout="vertical" onFinish={save} requiredMark={false}>
         <Form.Item label={t('username')} name="name" rules={[{ required: true, whitespace: true, message: t('required') }]}><Input disabled={!!editing} autoComplete="off" /></Form.Item>
         <Form.Item label={t('displayName')} name="display_name"><Input /></Form.Item>
-        <Form.Item label={t('email')} name="email" rules={[{ type: 'email' }]}><Input type="email" /></Form.Item>
+        <Form.Item label={t('email')} name="email"><Input /></Form.Item>
         <Form.Item label={t('password')} name="password" extra={editing ? t('optionalPassword') : undefined}
           rules={[{ required: !editing, message: t('required') }, { min: 6, message: t('minPassword') }]}><Input.Password autoComplete="new-password" /></Form.Item>
         <Form.Item label={t('note')} name="note"><Input.TextArea rows={2} /></Form.Item>
