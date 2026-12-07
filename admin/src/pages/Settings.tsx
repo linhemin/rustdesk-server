@@ -23,6 +23,7 @@ export function Settings({ api, settings, onSaved }: { api: Api; settings: Serve
   }, [serverVersion, dirty]);
   useEffect(() => { if (!dirty) form.setFieldsValue(settings); }, [settings, form, dirty]);
   async function save(values: ServerSettings) {
+    if (stale) return;
     setSaving(true);
     try {
       await api('/api/admin/settings', { method: 'PUT', body: jsonBody({ ...values, site_title: values.site_title.trim() }) });
@@ -44,7 +45,7 @@ export function Settings({ api, settings, onSaved }: { api: Api; settings: Serve
       <Form form={form} layout="vertical" onFinish={save} onValuesChange={() => setDirty(true)} requiredMark={false}>
         <Form.Item label={t('siteTitle')} name="site_title" rules={[{ required: true, whitespace: true, message: t('required') }]}><Input maxLength={120} /></Form.Item>
         <PolicyFields />
-        <Button type="primary" htmlType="submit" loading={saving} icon={<SaveOutlined />} className="save-button">{t('save')}</Button>
+        <Button type="primary" htmlType="submit" disabled={stale} loading={saving} icon={<SaveOutlined />} className="save-button">{t('save')}</Button>
       </Form>
     </Card></Col>
     <Col xs={24} xl={10}><Card title={<><LockOutlined /> {t('accountSecurity')}</>}>
