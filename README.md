@@ -31,6 +31,10 @@ Three executables will be generated in target/release.
 - hbbr - RustDesk relay server
 - rustdesk-utils - RustDesk CLI utilities
 
+The hbbs `/admin` console uses React, TypeScript, and Ant Design. Its production
+assets are embedded in the executable, so the build above needs no Node runtime.
+See [admin development and rebuilding](admin/README.md) when changing the console.
+
 You can find updated binaries on the [Releases](https://github.com/rustdesk/rustdesk-server/releases) page.
 
 ## Configuration

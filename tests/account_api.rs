@@ -52,6 +52,25 @@ async fn test_account_admin_devices_ab_passwordless_and_live_sync() {
     assert_eq!(ui_resp.status(), 200);
     let ui_html = ui_resp.text().await.unwrap();
     assert!(ui_html.contains("RustDesk ID Server"));
+    assert!(ui_html.contains("/admin/assets/admin.js"));
+    assert!(!ui_html.contains("onclick="));
+    for path in ["/", "/admin/"] {
+        let html = client.get(format!("{}{}", base, path)).send().await.unwrap();
+        assert_eq!(html.status(), 200);
+        assert_eq!(html.text().await.unwrap(), ui_html);
+    }
+    for (path, content_type) in [
+        ("/admin/assets/admin.js", "text/javascript; charset=utf-8"),
+        ("/admin/assets/admin.css", "text/css; charset=utf-8"),
+    ] {
+        let asset = client.get(format!("{}{}", base, path)).send().await.unwrap();
+        assert_eq!(asset.status(), 200);
+        assert_eq!(asset.headers()["content-type"], content_type);
+        assert_eq!(asset.headers()["cache-control"], "no-cache");
+        assert!(!asset.text().await.unwrap().is_empty());
+    }
+    let missing_asset = client.get(format!("{}/admin/assets/missing.js", base)).send().await.unwrap();
+    assert_eq!(missing_asset.status(), 404);
 
     let info: Value = client
         .get(format!("{}/api/server-info", base))

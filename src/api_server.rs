@@ -35,7 +35,9 @@ use tower_http::cors::{Any, CorsLayer};
 
 pub const DEFAULT_API_PORT: u16 = 21114;
 const HEARTBEAT_ONLINE_WINDOW_SECS: i64 = 45;
-const ADMIN_UI_HTML: &str = include_str!("admin_ui.html");
+const ADMIN_UI_HTML: &str = include_str!("../admin/dist/index.html");
+const ADMIN_UI_JS: &str = include_str!("../admin/dist/assets/admin.js");
+const ADMIN_UI_CSS: &str = include_str!("../admin/dist/assets/admin.css");
 
 fn now_secs() -> i64 {
     SystemTime::now()
@@ -101,6 +103,9 @@ pub fn build_router(state: Arc<ApiState>) -> Router {
         // Admin Web UI
         .route("/", get(admin_ui_index))
         .route("/admin", get(admin_ui_index))
+        .route("/admin/", get(admin_ui_index))
+        .route("/admin/assets/admin.js", get(admin_ui_js))
+        .route("/admin/assets/admin.css", get(admin_ui_css))
         // Public server & auth endpoints
         .route("/api/server-info", get(get_server_info))
         .route("/api/login-options", get(get_login_options))
@@ -257,6 +262,16 @@ fn client_ip_from_headers(headers: &HeaderMap) -> String {
 
 async fn admin_ui_index() -> Html<&'static str> {
     Html(ADMIN_UI_HTML)
+}
+
+// Keep assets in the binary, just like the old UI: no Node process or filesystem
+// deployment is required. Revalidate fixed filenames after a server upgrade.
+async fn admin_ui_js() -> impl IntoResponse {
+    ([("content-type", "text/javascript; charset=utf-8"), ("cache-control", "no-cache")], ADMIN_UI_JS)
+}
+
+async fn admin_ui_css() -> impl IntoResponse {
+    ([("content-type", "text/css; charset=utf-8"), ("cache-control", "no-cache")], ADMIN_UI_CSS)
 }
 
 async fn get_server_info(Extension(state): Extension<Arc<ApiState>>) -> Response {
