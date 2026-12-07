@@ -2,13 +2,14 @@ import { useCallback, useState } from 'react';
 import { App, Badge, Button, Card, Form, Input, Modal, Popconfirm, Select, Space, Switch, Table, Tag, Typography } from 'antd';
 import { DesktopOutlined, SearchOutlined } from '@ant-design/icons';
 import type { Api, Device, User } from '../types';
-import { formatTime, useT } from '../i18n';
+import { useFormatTime, useT } from '../i18n';
 import { errorMessage, jsonBody } from '../lib/api';
 import { useResource } from '../lib/useResource';
 import { ResourceError } from '../components/ResourceError';
 
 export function Devices({ api, revision }: { api: Api; revision: number }) {
   const t = useT();
+  const formatTime = useFormatTime();
   const { message } = App.useApp();
   const [query, setQuery] = useState('');
   const [editing, setEditing] = useState<Device>();

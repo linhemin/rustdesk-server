@@ -2,13 +2,14 @@ import { useCallback, useState } from 'react';
 import { App, Button, Card, Form, Input, Modal, Select, Table } from 'antd';
 import { PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import type { Api, Remark, User } from '../types';
-import { formatTime, useT } from '../i18n';
+import { useFormatTime, useT } from '../i18n';
 import { errorMessage, jsonBody } from '../lib/api';
 import { useResource } from '../lib/useResource';
 import { ResourceError } from '../components/ResourceError';
 
 export function Remarks({ api, revision }: { api: Api; revision: number }) {
   const t = useT();
+  const formatTime = useFormatTime();
   const { message } = App.useApp();
   const [query, setQuery] = useState('');
   const [editing, setEditing] = useState<Remark | null | undefined>();

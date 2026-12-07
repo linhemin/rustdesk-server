@@ -41,7 +41,9 @@ integration coverage, including the embedded HTML, JavaScript, and CSS routes.
 - `src/pages/`: overview, users, devices, remarks, settings, and sign-in screens.
 - `src/components/`: shared Ant Design table, policy, and error components.
 - `src/lib/`: typed HTTP client, race-safe resource loading, authenticated SSE.
-- `src/i18n.tsx`: Chinese/English labels; Ant Design locale follows the selection.
+- `src/i18n.tsx`: translation hooks; `src/lib/i18n.ts`: locale detection and formatting.
+- `src/locales/`: RustDesk client language registry, shared strings, admin catalogs,
+  and Ant Design component locale configuration.
 
 Theme, language, and the existing `hbbs_admin_token` storage key are retained.
 Navigation uses URL hashes so reloads and browser history work on the embedded
@@ -57,3 +59,32 @@ and destructive actions require confirmation.
 
 Components are installed locally and bundled; no external network access is
 needed to load the production console.
+
+## Localization
+
+The searchable language selector offers all 53 languages in the RustDesk client
+registry, including its native display names and codes (`kz`, `ge`, `zh-cn`, etc.).
+The first visit follows browser language preferences; selections persist in
+`hbbs_lang`, including migration of the original `zh` preference. Arabic, Hebrew,
+Persian, and Urdu use RTL layout. Dates follow the selected language.
+
+`en.json` and `zh-cn.json` are the base catalogs. `client.json` reuses shared
+translations from the client; `admin.json` contains admin-specific translations.
+Missing or blank client strings fall back to English. All custom admin labels
+are translated, but translations have not been reviewed by native speakers.
+
+To update the checked-in client registry and shared translations (no client
+checkout is required for regular builds):
+
+```sh
+python3 scripts/import-client-locales.py /path/to/rustdesk
+npm test
+npm run build
+```
+
+Ant Design supplies 48 matching locales. Belarusian, Esperanto, Albanian,
+Sardinian, and Gujarati use local pagination, selection, empty-state, dialog,
+and text-action translations for the components used by this console. Other
+unused Ant Design components retain the English fallback for those five locales.
+Backend error messages, audit event codes, product names, and administrator-entered
+content are not translated.

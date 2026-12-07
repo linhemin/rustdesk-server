@@ -27,7 +27,7 @@ export function Login({ onLogin }: { onLogin: (token: string) => void }) {
   }
   return <main className="login-page"><div className="login-story">
     <div className="brand"><span className="brand-mark">R</span><span>RustDesk <small>SERVER</small></span></div>
-    <div><div className="eyebrow">SELF-HOSTED · IN YOUR CONTROL</div>
+    <div><div className="eyebrow">{t('controlTagline')}</div>
       <h1>{t('console')}</h1><p>{t('overviewDesc')}</p></div>
     <span className="login-foot"><SafetyCertificateOutlined /> {t('securityDesc')}</span>
   </div><div className="login-form-wrap"><Card className="login-card" bordered={false}>

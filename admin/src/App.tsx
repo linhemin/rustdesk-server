@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { App as AntApp, Avatar, Badge, Breadcrumb, Button, ConfigProvider, Drawer, Dropdown, Layout, Menu, Space, Tag, Typography, theme } from 'antd';
-import zhCN from 'antd/locale/zh_CN';
-import enUS from 'antd/locale/en_US';
+import { App as AntApp, Avatar, Badge, Breadcrumb, Button, ConfigProvider, Drawer, Dropdown, Layout, Menu, Select, Space, Tag, Typography, theme } from 'antd';
+import { componentLocale } from './locales/antd';
+import { direction, languages, localeTag, resolveLanguage } from './lib/i18n';
 import { DashboardOutlined, DesktopOutlined, GlobalOutlined, LogoutOutlined, MenuFoldOutlined, MenuOutlined, MoonOutlined, ReloadOutlined, SafetyCertificateOutlined, SettingOutlined, SunOutlined, SyncOutlined, TeamOutlined, UserOutlined } from '@ant-design/icons';
 import { I18nContext, useT, type Label, type Language } from './i18n';
 import { createApi } from './lib/api';
@@ -23,15 +23,16 @@ function readPage(): Page {
 }
 
 export default function App() {
-  const [language, setLanguage] = useState<Language>(() => localStorage.getItem('hbbs_lang') === 'en' ? 'en' : 'zh');
+  const [language, setLanguage] = useState<Language>(() => resolveLanguage(localStorage.getItem('hbbs_lang'), navigator.languages));
   const [dark, setDark] = useState(() => localStorage.getItem('hbbs_theme') === 'dark');
   useEffect(() => {
     localStorage.setItem('hbbs_lang', language);
     localStorage.setItem('hbbs_theme', dark ? 'dark' : 'light');
-    document.documentElement.lang = language === 'zh' ? 'zh-CN' : 'en';
+    document.documentElement.lang = localeTag(language);
+    document.documentElement.dir = direction(language);
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
   }, [language, dark]);
-  return <I18nContext.Provider value={language}><ConfigProvider locale={language === 'zh' ? zhCN : enUS} theme={{
+  return <I18nContext.Provider value={language}><ConfigProvider locale={componentLocale(language)} direction={direction(language)} theme={{
     algorithm: dark ? theme.darkAlgorithm : theme.defaultAlgorithm,
     token: { colorPrimary: '#3064db', borderRadius: 10, fontFamily: "Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif", colorBgLayout: dark ? '#101722' : '#f4f6fa' },
     components: { Layout: { headerBg: dark ? '#17202e' : '#fff' }, Table: { headerBg: dark ? '#1c293b' : '#f8fafd' } },
@@ -59,16 +60,16 @@ function Console({ language, setLanguage, dark, setDark }: { language: Language;
   const menu = <Menu theme="dark" mode="inline" selectedKeys={[page]} items={pages.map((key, index) => ({ key, icon: icons[index], label: t(key) }))} onClick={({ key }) => navigate(key)} />;
   const brand = <div className="brand"><span className="brand-mark">R</span>{!collapsed && <span>RustDesk <small>SERVER</small></span>}</div>;
   const preferences = <Space size={4}>
-    <Button type="text" aria-label={t('language')} title={t('language')} icon={<GlobalOutlined />} onClick={() => setLanguage(language === 'zh' ? 'en' : 'zh')}>{language === 'zh' ? 'EN' : '中文'}</Button>
+    <GlobalOutlined /><Select className="language-select" aria-label={t('language')} title={t('language')} value={language} onChange={setLanguage} options={languages} showSearch optionFilterProp="label" popupMatchSelectWidth={220} />
     <Button type="text" aria-label={t('theme')} title={t('theme')} icon={dark ? <SunOutlined /> : <MoonOutlined />} onClick={() => setDark(!dark)} />
   </Space>;
   if (!token) return <><div className="login-preferences">{preferences}</div><Login onLogin={value => { localStorage.setItem('hbbs_admin_token', value); setToken(value); }} /></>;
   return <Layout className="console-layout">
     <Layout.Sider width={232} collapsedWidth={80} collapsed={collapsed} className="desktop-sider" theme="dark">
       {brand}<div className="nav-caption">{!collapsed && t('console')}</div>{menu}
-      <div className="sider-footer"><SafetyCertificateOutlined /> {!collapsed && 'SELF-HOSTED'}<Button type="text" aria-label={t('menu')} icon={<MenuFoldOutlined rotate={collapsed ? 180 : 0} />} onClick={() => setCollapsed(!collapsed)} /></div>
+      <div className="sider-footer"><SafetyCertificateOutlined /> {!collapsed && t('selfHosted')}<Button type="text" aria-label={t('menu')} icon={<MenuFoldOutlined rotate={collapsed ? 180 : 0} />} onClick={() => setCollapsed(!collapsed)} /></div>
     </Layout.Sider>
-    <Drawer open={mobileMenu} onClose={() => setMobileMenu(false)} placement="left" width={260} title="RustDesk" className="mobile-drawer">{menu}</Drawer>
+    <Drawer open={mobileMenu} onClose={() => setMobileMenu(false)} placement={direction(language) === 'rtl' ? 'right' : 'left'} width={260} title="RustDesk" className="mobile-drawer">{menu}</Drawer>
     <Layout className="main-layout">
       <Layout.Header className="console-header"><Space><Button className="mobile-menu-button" type="text" aria-label={t('menu')} icon={<MenuOutlined />} onClick={() => setMobileMenu(true)} />
         <Breadcrumb items={[{ title: t('console') }, { title: t(page) }]} /></Space>
