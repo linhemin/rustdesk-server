@@ -38,3 +38,10 @@ test('sync recognizes fragmented LF and CRLF events without dispatching keepaliv
   parse('data: {}\n\n');
   assert.deepEqual(events, ['connected', 'policy_updated', 'remark_updated']);
 });
+
+test('demoted administrators are returned to sign-in on an admin API forbidden response', async () => {
+  let revoked = false;
+  mock.method(globalThis, 'fetch', async () => new Response('{"error":"Admin required"}', { status: 403 }));
+  await assert.rejects(createApi('demoted', () => { revoked = true; })('/api/admin/overview'), ApiError);
+  assert.equal(revoked, true);
+});

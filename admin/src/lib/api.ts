@@ -11,7 +11,7 @@ export function createApi(token: string, onUnauthorized: () => void): Api {
     if (init.body) headers.set('Content-Type', 'application/json');
     if (token) headers.set('Authorization', `Bearer ${token}`);
     const response = await fetch(path, { ...init, headers });
-    if (response.status === 401) onUnauthorized();
+    if (response.status === 401 || (response.status === 403 && path.startsWith('/api/admin/'))) onUnauthorized();
     const body = await response.text();
     let data;
     try { data = body ? JSON.parse(body) : {}; }
