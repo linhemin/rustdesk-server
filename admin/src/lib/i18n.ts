@@ -29,13 +29,13 @@ export function direction(language: Language): 'rtl' | 'ltr' {
 
 function matchLanguage(value: string): Language | undefined {
   const code = value.toLowerCase().replaceAll('_', '-');
-  if (Object.hasOwn(catalogs, code)) return code as Language;
+  if (Object.prototype.hasOwnProperty.call(catalogs, code)) return code as Language;
   const base = code.split('-')[0];
   if (base === 'zh') return !code.includes('hans') && /(?:^|-)(?:tw|hk|mo|hant)(?:-|$)/.test(code) ? 'zh-tw' : 'zh-cn';
   if (base === 'pt') return code === 'pt' || code.startsWith('pt-br') ? 'pt-br' : 'pt-pt';
   const aliases: Record<string, Language> = { kk: 'kz', ka: 'ge', no: 'nb', nn: 'nb', iw: 'he', in: 'id' };
-  if (Object.hasOwn(aliases, base)) return aliases[base];
-  return Object.hasOwn(catalogs, base) ? base as Language : undefined;
+  if (Object.prototype.hasOwnProperty.call(aliases, base)) return aliases[base];
+  return Object.prototype.hasOwnProperty.call(catalogs, base) ? base as Language : undefined;
 }
 
 export function resolveLanguage(saved: string | null, preferred: readonly string[]): Language {

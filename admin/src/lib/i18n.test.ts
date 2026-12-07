@@ -35,6 +35,13 @@ test('saved choices, legacy Chinese and browser locale aliases resolve to client
   assert.equal(resolveLanguage(null, ['ka-GE']), 'ge');
   assert.equal(resolveLanguage('unsupported', ['no-NO']), 'nb');
   assert.equal(resolveLanguage('constructor', ['toString', 'unsupported']), 'en');
+  const hasOwn = Object.hasOwn;
+  try {
+    Object.defineProperty(Object, 'hasOwn', { value: undefined });
+    assert.equal(resolveLanguage('fr', ['en-US']), 'fr');
+    assert.equal(resolveLanguage(null, ['kk-KZ']), 'kz');
+    assert.equal(resolveLanguage(null, ['ja-JP']), 'ja');
+  } finally { Object.defineProperty(Object, 'hasOwn', { value: hasOwn }); }
 });
 
 test('RTL and date formatting follow the selected locale rather than the browser default', () => {
