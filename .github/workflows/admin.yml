@@ -1,0 +1,30 @@
+name: Admin console
+
+on:
+  pull_request:
+    paths: ['admin/**', 'src/api_server.rs', '.github/workflows/admin.yml']
+  push:
+    branches: [master]
+    paths: ['admin/**', 'src/api_server.rs', '.github/workflows/admin.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: admin
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: admin/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - name: Check embedded production assets are up to date
+        run: git diff --exit-code -- dist
