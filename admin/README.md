@@ -13,8 +13,8 @@ npm install
 npm run dev
 ```
 
-Vite proxies `/api` to `http://127.0.0.1:21114`. To use another local hbbs API,
-The development server binds to loopback by default, keeping that proxy local.
+Vite proxies `/api` to `http://127.0.0.1:21114`. The development server binds to
+loopback by default, keeping that proxy local. To use another local hbbs API,
 set `ADMIN_API_URL` before running the development server. Set `ADMIN_USERNAME`
 and `ADMIN_PASSWORD` when initializing a **new development database**; existing
 accounts are not overwritten. Open Vite's `/admin/` URL and sign in as an admin.
